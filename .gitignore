@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.pgconnect/
+.web-data/
+.work/
+.env*
+*.log
+*.apk
+*.jar
+*.sqlite*
+*.db*
+*.zip
+.DS_Store
