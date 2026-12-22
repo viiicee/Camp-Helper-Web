@@ -1,6 +1,6 @@
-import { md5 } from '@noble/hashes/legacy.js'
-import { bytesToHex } from '@noble/hashes/utils.js'
-import { request } from './request.js'
+import crypto from 'node:crypto'
+import nodeFetch from 'node-fetch'
+import querystring from 'node:querystring'
 
 // seasonId 本地写死，不依赖远端参数文件，也不随 camp 变动
 const LOCAL_SEASON_ID = '0'
@@ -52,12 +52,15 @@ class ApiService {
       cCurrentGameId: '20004'
     }
     this.headers = {
-      'Content-Type': 'application/x-www-form-urlencoded'
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'User-Agent': 'Mozilla/5.0 (Linux; Android 10; ONEPLUS A6000) AppleWebKit/537.36'
     }
   }
 
   request(url, options) {
-    return request(url, { ...options, signal: this.signal })
+    const timeout = AbortSignal.timeout(20000)
+    const signal = this.signal ? AbortSignal.any([this.signal, timeout]) : timeout
+    return nodeFetch(url, { ...options, signal, redirect: 'error' })
   }
 
   async get_param() {
@@ -71,20 +74,54 @@ class ApiService {
   }
 
   async check_login_state() {
-    return this._postForm(this.main + this.baseUrl.getresultbytypev2, {
-      keyword: this.camp?.userId,
+    const p = await this.get_param()
+    if (!p) return { result: 0, returnCode: -1, returnMsg: '无登录参数' }
+    const params = {
+      keyword: p.userId,
+      openId: p.openId,
+      gameOpenId: p.gameOpenId,
+      userId: p.userId,
+      token: p.token,
+      seasonId: p.seasonId,
       type: 'comprehensive',
-      page: '1'
+      page: '1',
+      ...this.params
+    }
+    const postData = querystring.stringify(params)
+    const res = await this.request(this.main + this.baseUrl.getresultbytypev2, {
+      method: 'POST',
+      headers: this.headers,
+      body: postData
     })
+    return res.json()
   }
 
+  /** 每日签到 */
   async get_act_dailysigninmonthly(roleId) {
-    return this._postForm(this.baseUrl.act_dailysigninmonthly, { roleId: String(roleId) })
+    const p = await this.get_param()
+    if (!p) throw new Error('获取参数失败，无法请求act_dailysigninmonthly')
+    const params = {
+      ...this.params,
+      openId: p.openId,
+      gameOpenId: p.gameOpenId,
+      userId: p.userId,
+      token: p.token,
+      seasonId: p.seasonId,
+      roleId: String(roleId)
+    }
+    const postData = querystring.stringify(params)
+    const res = await this.request(this.baseUrl.act_dailysigninmonthly, {
+      method: 'POST',
+      headers: this.headers,
+      body: postData
+    })
+    return res.json()
   }
 
   async _postForm(url, params) {
     const p = await this.get_param()
-    const postData = new URLSearchParams({
+    if (!p) throw new Error('获取参数失败，无法请求营地接口')
+    const postData = querystring.stringify({
       openId: p.openId,
       gameOpenId: p.gameOpenId || p.openId,
       userId: p.userId,
@@ -93,21 +130,20 @@ class ApiService {
       ...this.params,
       ...params
     })
-    const res = await this.request(url, {
-      method: 'POST',
-      headers: this.headers,
-      body: postData.toString()
-    })
+    const res = await this.request(url, { method: 'POST', headers: this.headers, body: postData })
     return res.json()
   }
 
   async _postJson(url, params) {
     const p = await this.get_param()
+    if (!p) throw new Error('获取营地授权参数失败')
     const res = await this.request(url, {
       method: 'POST',
+      redirect: 'error',
       headers: { ...this.headers, 'Content-Type': 'application/json;charset=utf-8' },
       body: JSON.stringify({ ...this.params, ...p, ...params })
     })
+    if (!res.ok) throw new Error('营地请求失败')
     return res.json()
   }
 
@@ -199,7 +235,11 @@ class ApiService {
     const areaId = String(p.areaId || this.params.areaId || '2')
     // 真机上是 Qimei（设备指纹），这里没有设备就从账号派生一个稳定值，保证同一账号始终一致
     const key =
-      p.deviceKey || bytesToHex(md5(new TextEncoder().encode(String(p.openId || p.userId || ''))))
+      p.deviceKey ||
+      crypto
+        .createHash('md5')
+        .update(String(p.openId || p.userId || ''))
+        .digest('hex')
     return {
       areaId,
       platId: String(p.platId || '1'),

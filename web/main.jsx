@@ -1,15 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
+  ArrowClockwise,
   ArrowRight,
   CheckCircle,
   CircleNotch,
   ClipboardText,
+  LinkSimple,
   Parachute,
   Question,
+  QrCode,
   ShieldCheck,
   SignOut,
   SlidersHorizontal,
+  WarningCircle,
   X
 } from '@phosphor-icons/react'
 import wxIcon from 'simple-icons/icons/wechat.svg'
@@ -17,8 +21,7 @@ import qqIcon from 'simple-icons/icons/qq.svg'
 import { Progress, nextProgress } from './progress.jsx'
 import { Report } from './report.jsx'
 import { loadLocal, saveLocal, clearLocal } from './vault.js'
-import { runTasks } from './client.js'
-import { Login } from './login.jsx'
+import { stream } from './stream.js'
 import './style.css'
 
 const defaults = {
@@ -36,6 +39,7 @@ const choices = [
   ['interactions', '互动任务', '允许点赞、分享回调、充能及开启对局工具。点赞会保留'],
   ['refresh', '刷新福利任务', '消耗可用刷新次数，替换当前福利任务']
 ]
+const platforms = { wechat: '微信', qq: 'QQ' }
 const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('camp-helper') : null
 function Toggle({ checked, change, children, disabled = false }) {
   return (
@@ -107,14 +111,11 @@ function Help({ close }) {
   return (
     <Modal title="使用与隐私" close={close}>
       <div className="help">
-        <h3>如何登录？</h3>
-        <p>
-          选择本人已有的营地授权 JSON 文件，或粘贴内容，然后点「验证并登录」。支持微信和 QQ 账号，需包含
-          userId、openId 和 token，可选 gameOpenId。请勿使用账号密码或分享授权文件。
-        </p>
-        <p>微信扫码请在桌面浏览器扩展里操作。QQ 扫码需要接收应用专用回调，网页版仅支持导入已有授权。</p>
         <h3>如何执行任务？</h3>
-        <p>默认登录后自动执行一次，关闭此选项可改为手动执行。运行期间请保持页面打开。</p>
+        <p>
+          选择微信或
+          QQ，用已绑定游戏角色的账号扫码。默认授权后自动执行一次，关闭此选项可改为手动执行。任务运行期间请保持页面打开。
+        </p>
         <h3>哪些操作会影响账号？</h3>
         <p>
           默认签到、执行营地及手册任务并领取营地奖励。部分任务会发送浏览或观看统计。互动和福利刷新需自行开启。手册积分请在
@@ -122,7 +123,7 @@ function Help({ close }) {
         </p>
         <h3>数据保存在哪里？</h3>
         <p>
-          登录凭证、设置和最近一次报告加密保存在此浏览器。浏览器直接访问营地和微信接口。网页与扩展各自存储，请仅使用可信来源。
+          登录凭证、设置和最近一次报告加密保存在此浏览器。扫码和执行时本站服务会临时处理凭证并访问营地接口，不建立账号库。请仅使用可信站点。
         </p>
         <p>
           共用设备请在使用后选择「退出并清除」。导出到设备的报告需自行删除。此工具为非官方开源项目，使用前请确认符合平台规则。
@@ -132,6 +133,103 @@ function Help({ close }) {
         我知道了
       </button>
     </Modal>
+  )
+}
+
+function Login({ onLogin, options, setOptions, settings }) {
+  const [platform, choose] = useState('wechat')
+  const [nonce, bump] = useState(0)
+  const [qr, setQR] = useState({})
+  const [copied, setCopied] = useState('')
+  useEffect(() => {
+    const ctl = new AbortController()
+    setQR({})
+    setCopied('')
+    stream('scan', { platform }, ctl.signal, (event) => {
+      if (!ctl.signal.aborted) setQR((prev) => ({ ...prev, ...event }))
+    })
+      .then((event) => {
+        if (ctl.signal.aborted) return
+        if (event.type === 'login') onLogin(event.account)
+        else setQR({ error: event.message })
+      })
+      .catch(() => {
+        if (!ctl.signal.aborted) setQR({ error: '连接中断，请刷新二维码' })
+      })
+    return () => ctl.abort()
+  }, [platform, nonce])
+  const refresh = () => bump((n) => n + 1)
+  const scanned = qr.type === 'scanned'
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(qr.link)
+      setCopied('已复制，请勿转发')
+    } catch {
+      setCopied('复制失败，请直接扫码')
+    }
+  }
+  return (
+    <>
+      <div className="line">
+        <h2>扫码登录</h2>
+        <button className="link" onClick={settings}>
+          <SlidersHorizontal />
+          任务设置
+        </button>
+      </div>
+      <div className="tabs">
+        {Object.entries(platforms).map(([key, label]) => (
+          <button key={key} aria-pressed={key === platform} onClick={() => choose(key)}>
+            <img className={key} src={key === 'wechat' ? wxIcon : qqIcon} alt="" />
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="qr-area" aria-live="polite">
+        <div className="qr">
+          {qr.error ? (
+            <>
+              <WarningCircle className="warn" size={30} />
+              <p>{qr.error}</p>
+              <button className="link" onClick={refresh}>
+                重新获取
+              </button>
+            </>
+          ) : scanned ? (
+            <>
+              <CheckCircle weight="fill" size={40} color="#09ae6d" />
+              扫码成功
+            </>
+          ) : qr.image ? (
+            <img alt={platforms[platform] + '登录二维码'} src={qr.image} />
+          ) : (
+            <>
+              <CircleNotch className="spin" size={32} />
+              正在获取二维码
+            </>
+          )}
+        </div>
+        <div className="instruction">
+          <QrCode weight="bold" />
+          {scanned ? '请在手机上确认登录' : '使用' + platforms[platform] + '扫一扫登录和平营地'}
+        </div>
+        <div className="qr-actions">
+          <button className="link" onClick={refresh}>
+            <ArrowClockwise />
+            刷新二维码
+          </button>
+          {qr.link && !scanned && (
+            <button className="link" onClick={copy}>
+              <LinkSimple />
+              {copied || '复制扫码链接'}
+            </button>
+          )}
+        </div>
+      </div>
+      <Toggle checked={options.auto} change={(auto) => setOptions({ ...options, auto })}>
+        登录后自动执行任务
+      </Toggle>
+    </>
   )
 }
 
@@ -205,10 +303,9 @@ function App() {
     setStage({ stage: '正在准备任务', started: Date.now(), counts: {} })
     setError('')
     try {
-      const event = await runTasks(user.camp, opts, ctl.signal, (e) => {
-        setStage((previous) => nextProgress(previous, e))
+      const event = await stream('run', { camp: user.camp, options: opts }, ctl.signal, (e) => {
+        if (e.type === 'stage') setStage((previous) => nextProgress(previous, e))
       })
-      if (ctl.signal.aborted) return
       if (event.type === 'error') {
         setError(event.message)
         setExpired(!!event.expired)
@@ -217,7 +314,7 @@ function App() {
       setReport(event.report)
       await persist(user, opts, event.report)
     } catch {
-      if (!ctl.signal.aborted) setError('执行中断，请稍后核实任务进度。')
+      setError('连接中断，未收到完整报告，请稍后再试。')
     } finally {
       active.current = null
       setStage('')
@@ -301,24 +398,16 @@ function App() {
               正在读取本地数据
             </div>
           ) : !account ? (
-            <Login onLogin={login} settings={settings}>
-              <Toggle checked={options.auto} change={(auto) => setOptions({ ...options, auto })}>
-                登录后自动执行任务
-              </Toggle>
-            </Login>
+            <Login onLogin={login} options={options} setOptions={setOptions} settings={settings} />
           ) : (
             <>
               <div className="line profile">
                 <div>
-                  {account.platform === 'import' ? (
-                    <ShieldCheck size={22} />
-                  ) : (
-                    <img
-                      className={account.platform}
-                      alt=""
-                      src={account.platform === 'wechat' ? wxIcon : qqIcon}
-                    />
-                  )}
+                  <img
+                    className={account.platform}
+                    alt=""
+                    src={account.platform === 'wechat' ? wxIcon : qqIcon}
+                  />
                   <strong>{account.name}</strong>
                 </div>
                 <button className="link" disabled={!!stage} onClick={() => setModal('clear')}>
@@ -400,4 +489,4 @@ function App() {
     </>
   )
 }
-if (window.top === window.self) createRoot(document.getElementById('root')).render(<App />)
+createRoot(document.getElementById('root')).render(<App />)

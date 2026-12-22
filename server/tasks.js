@@ -1,6 +1,8 @@
 import { ApiService } from '../utils/api.js'
 import { runDailyTasks, runWeeklyTasks } from '../utils/dailyTask.js'
 
+import { readLootHome } from './pgconnect/read.js'
+
 function safeRow(row, group) {
   return {
     taskId: row.id,
@@ -20,6 +22,11 @@ function checkedList(res, key) {
 }
 
 class WebApi extends ApiService {
+  read_loot_home(roleId, seasonID) {
+    this.signal?.throwIfAborted()
+    return readLootHome(this.camp, roleId, seasonID, this.signal)
+  }
+
   async get_score_tasklist(id) {
     return checkedList(await super.get_score_tasklist(id), 'taskList')
   }
@@ -41,7 +48,7 @@ export async function inspect(camp, api = new WebApi()) {
     const invalid = res?.returnCode === -30003 || /登录|登陆|凭证|过期|token/i.test(res?.returnMsg || '')
     return {
       health: invalid ? 'expired' : 'unknown',
-      error: invalid ? '授权失效，请重新登录' : '未获取到游戏角色，请检查营地绑定或重新登录'
+      error: invalid ? '授权失效，请重新扫码' : '未获取到游戏角色，请检查营地绑定或重新扫码'
     }
   }
   return { health: 'ok', role: String(role) }
@@ -60,7 +67,6 @@ export async function execute(camp, options, update, signal, api = new WebApi())
     try {
       if ((await fn()) !== false) passed++
     } catch {
-      signal?.throwIfAborted()
       details.errors.push(label + '请求失败，请检查网络或授权')
     }
   }
@@ -138,7 +144,6 @@ export async function execute(camp, options, update, signal, api = new WebApi())
         .filter((t) => t.group.startsWith('第') && t.status === 'waitClaim')
         .reduce((n, t) => n + (t.point || 0), 0)
     })
-  signal?.throwIfAborted()
   const problems = details.errors.length || details.rows.some((t) => t.status === 'fail')
   return { info, status: !passed ? 'failed' : problems ? 'partial' : 'success', details }
 }

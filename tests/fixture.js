@@ -1,4 +1,4 @@
-import { execute } from '../web/tasks.js'
+import { execute } from '../server/tasks.js'
 
 export const mockCamp = {
   userId: '100',
