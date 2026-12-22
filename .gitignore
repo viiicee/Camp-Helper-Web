@@ -1,6 +1,5 @@
 node_modules/
 dist/
-pages-dist/
 .pgconnect/
 .web-data/
 .work/

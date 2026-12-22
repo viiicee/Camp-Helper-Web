@@ -5,7 +5,7 @@ const labels = { done: '已完成', waitClaim: '待领取', pending: '未完成'
 const time = (stamp) => new Date(stamp).toLocaleString('zh-CN', { hour12: false })
 function download(report) {
   const text = [
-    report.sample ? '和平营地助手 · 示例报告（演示数据，未操作账号）' : '和平营地助手 · 执行报告',
+    '和平营地助手 · 执行报告',
     time(report.finished),
     report.liveness && '营地活跃度 ' + report.liveness,
     report.pending && '手册待领取 ' + report.pending + ' 项，共 ' + report.points + ' 分',
@@ -20,7 +20,7 @@ function download(report) {
   const url = URL.createObjectURL(new Blob(['\ufeff', text], { type: 'text/plain;charset=utf-8' }))
   const a = document.createElement('a')
   a.href = url
-  a.download = (report.sample ? '营地示例报告-' : '营地任务报告-') + report.finished + '.txt'
+  a.download = '营地任务报告-' + report.finished + '.txt'
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 5000)
 }
@@ -35,7 +35,7 @@ export function Report({ report }) {
   return (
     <section className="report">
       <div className="line">
-        <h2>{report.sample ? '示例报告' : '执行报告'}</h2>
+        <h2>执行报告</h2>
         <button className="link" onClick={() => download(report)}>
           <DownloadSimple />
           导出报告
