@@ -1,85 +1,76 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
-import { createApp } from '../server/app.js'
 import { runDailyTasks, runWeeklyTasks } from '../utils/dailyTask.js'
-import { execute } from '../server/tasks.js'
+import { execute } from '../web/tasks.js'
+import { parseAccount, runTasks } from '../web/client.js'
+import { request } from '../utils/request.js'
 import { mockCamp, fakeApi, runMock } from './fixture.js'
 
-async function setup(t, overrides = {}) {
-  const s = createApp({ origin: '', run: runMock, ...overrides }).listen(0, '127.0.0.1')
-  t.after(() => {
-    s.close()
-    s.closeAllConnections()
-  })
-  await once(s, 'listening')
-  const origin = 'http://127.0.0.1:' + s.address().port
-  return async (path, body, headers = {}) => {
-    const response = await fetch(origin + '/api/' + path, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', origin, 'X-Camp': '1', ...headers },
-      body: JSON.stringify(body)
-    })
-    assert.equal(response.headers.get('cache-control'), 'no-store')
-    assert.equal(response.headers.has('set-cookie'), false)
-    const text = await response.text()
-    const events = text
-      .trim()
-      .split('\n')
-      .map((line) => JSON.parse(line))
-    return { status: response.status, events, last: events.at(-1), text }
-  }
-}
+const run = (camp, options, update = () => {}, runner = runMock) =>
+  runTasks(camp, options, new AbortController().signal, update, runner)
 
-test('refuses cross-site submissions and has no account database routes', async (t) => {
-  const post = await setup(t)
-  assert.equal((await post('run', {}, { origin: 'https://unrelated.invalid' })).status, 403)
-  assert.equal((await post('run', {}, { 'X-Camp': '0' })).status, 403)
-  assert.equal((await post('overview', {})).status, 404)
-  assert.equal((await post('run', { camp: { ...mockCamp, token: '' } })).last.expired, true)
-  assert.equal((await post('run', { camp: mockCamp, options: { sign: 'true' } })).last.type, 'error')
+test('imports only required fields, handles plugin JSON and rejects invalid data', async () => {
+  const source = { ...mockCamp, userId: 100, userSig: 'private', userName: '测试' }
+  const json = JSON.stringify(source)
+  const expected = { camp: mockCamp, name: '测试', platform: 'import' }
+  assert.deepEqual(parseAccount(json), expected)
+  assert.deepEqual(parseAccount('```json\n' + json + '\n```'), expected)
+  assert.deepEqual(parseAccount(JSON.stringify({ camp: source })), expected)
+  for (const data of [
+    '',
+    '{}',
+    'x',
+    ' '.repeat(16385),
+    JSON.stringify({ ...source, token: 'a b' }),
+    JSON.stringify({ ...source, userId: 1e20 })
+  ])
+    assert.equal(parseAccount(data), null)
+  assert.equal((await run({ ...mockCamp, token: '' }, { sign: true })).expired, true)
+  assert.equal((await run(mockCamp, { sign: 'true' })).type, 'error')
 })
-test('concurrent QR sessions do not share credentials or expose unnecessary fields', async (t) => {
-  let closed = 0
-  const post = await setup(t, {
-    provider: async (platform) => ({
-      image: 'test',
-      link: 'test',
-      wait: async (notify) => {
-        notify({ statusCode: 404 })
-        return { ...mockCamp, openId: platform, userSig: 'do-not-send', uin: 'private' }
-      },
-      close: () => closed++
-    })
-  })
-  const results = await Promise.all(['wechat', 'qq'].map((platform) => post('scan', { platform })))
-  assert.deepEqual(
-    results.map((r) => r.last.account.camp.openId),
-    ['wechat', 'qq']
-  )
-  for (const { events, text } of results) {
-    assert.deepEqual(
-      events.map((e) => e.type),
-      ['qr', 'scanned', 'login']
-    )
-    assert.ok(!text.includes('do-not-send') && !text.includes('private'))
+
+test('restricts browser destinations, credentials and redirects', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('{}'))
+  await assert.rejects(request('https://formal.api.gp.qq.com.evil.invalid/'))
+  assert.equal(fetch.mock.callCount(), 0)
+  await request('https://formal.api.gp.qq.com/search/getresultbytypev2', { method: 'POST' })
+  const [, opts] = fetch.mock.calls[0].arguments
+  assert.equal(opts.credentials, 'omit')
+  assert.equal(opts.redirect, 'error')
+  assert.equal(opts.cache, 'no-store')
+  assert.equal(opts.referrerPolicy, 'no-referrer')
+})
+
+test('cancellation prevents starting or saving a task run', async () => {
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  const runner = async () => {
+    abort()
+    return { info: {}, details: {} }
   }
-  assert.equal(closed, 2)
+  await assert.rejects(
+    runTasks(mockCamp, { sign: true }, controller.signal, () => {}, runner),
+    { name: 'AbortError' }
+  )
+  await assert.rejects(
+    runTasks(mockCamp, { sign: true }, controller.signal, () => assert.fail()),
+    { name: 'AbortError' }
+  )
 })
-test('stream ends in a redacted report and counts all unlocked weeks', async (t) => {
-  const post = await setup(t)
-  const result = await post('run', {
-    camp: mockCamp,
-    options: { sign: true, daily: true, weekly: true }
-  })
-  assert.ok(!result.text.includes(mockCamp.token))
-  assert.equal(result.last.type, 'report')
-  const stages = result.events.filter((e) => e.type === 'stage' && e.total)
+
+test('local progress ends in a redacted report and counts all unlocked weeks', async () => {
+  const events = []
+  const result = await run(mockCamp, { sign: true, daily: true, weekly: true }, (event) =>
+    events.push(event)
+  )
+  assert.ok(!JSON.stringify({ events, result }).includes(mockCamp.token))
+  assert.equal(result.type, 'report')
+  const stages = events.filter((e) => e.total)
   assert.deepEqual([...new Set(stages.map((e) => e.phase))], ['sign', 'score', 'welfare', 'weekly'])
   for (const event of stages) assert.ok(event.processed >= 0 && event.processed <= event.total)
   assert.equal(stages.at(-1).processed, 4)
   assert.equal(stages.at(-1).total, 4)
-  const r = result.last.report
+  const r = result.report
   assert.equal(r.signed, true)
   assert.equal(r.points, 100)
   assert.equal(r.pending, 2)
@@ -91,10 +82,27 @@ test('stream ends in a redacted report and counts all unlocked weeks', async (t)
 test('authorization failure never starts tasks and never echoes upstream error text', async (t) => {
   const api = fakeApi()
   api.check_login_state = async () => ({ returnCode: -30003, returnMsg: mockCamp.token })
-  const post = await setup(t, { run: (...args) => execute(...args, api) })
-  const { text, last } = await post('run', { camp: mockCamp, options: { sign: true } })
+  const last = await run(mockCamp, { sign: true }, undefined, (...args) => execute(...args, api))
   assert.equal(last.expired, true)
-  assert.ok(!text.includes(mockCamp.token))
+  assert.ok(!JSON.stringify(last).includes(mockCamp.token))
+})
+test('subway loot is marked for manual completion on the web', async () => {
+  const api = fakeApi()
+  api.get_season_pass_task = async () => ({
+    returnCode: 0,
+    data: {
+      weekList: [
+        {
+          weekNo: 2,
+          isOpen: 1,
+          taskList: [{ id: 42, desc: '查看地铁战利品', status: 0, progress: 0, maxProgress: 1 }]
+        }
+      ]
+    }
+  })
+  const result = await execute(mockCamp, { weekly: true }, () => {}, undefined, api)
+  assert.equal(result.details.rows[0].status, 'skip')
+  assert.match(result.details.rows[0].note, /App/)
 })
 test('final score check catches stale completion', async () => {
   const api = fakeApi()

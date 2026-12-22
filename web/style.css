@@ -773,3 +773,59 @@ dialog::backdrop {
     transition: none;
   }
 }
+
+.import-account,
+.extension {
+  margin-bottom: 22px;
+}
+.import-account label {
+  font-size: 15px;
+  font-weight: 600;
+}
+.import-account .muted {
+  margin: 7px 0 14px;
+}
+.input-row {
+  display: flex;
+  gap: 10px;
+  border: 1px solid #d2dce9;
+  border-radius: 12px;
+  padding: 7px 12px;
+}
+.input-row:focus-within {
+  border-color: var(--blue);
+}
+.input-row input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: none;
+  font-size: 14px;
+}
+.input-row .link {
+  color: var(--blue);
+}
+.import-account .primary,
+.extension .primary {
+  display: flex;
+  width: 100%;
+  margin-top: 16px;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+  gap: 7px;
+}
+.extension {
+  color: #51647c;
+  font-size: 14px;
+  line-height: 1.7;
+}
+.extension ol {
+  padding-left: 1.4em;
+}
+.extension li + li {
+  margin-top: 6px;
+}
+.selected-file {
+  overflow-wrap: anywhere;
+}
